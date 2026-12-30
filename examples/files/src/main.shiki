@@ -1,0 +1,72 @@
+// Store, fetch, list and share files in a bucket.
+import kura
+import scenarios
+import std.env
+import std.io
+
+const DOWNLOAD_LIMIT: Int = 67108864
+
+async fn open_bucket() -> Result[kura.Bucket, String] effects { Async, Environment } {
+  let keys = kura.credentials(await env.require("KURA_ACCESS_KEY")?, await env.require("KURA_SECRET_KEY")?)?
+  let bucket = kura.bucket(await env.require("KURA_BUCKET")?, await env.require("KURA_REGION")?, await env.require("KURA_ENDPOINT")?, keys)?
+  let bucket = if await env.get_bool("KURA_VIRTUAL_HOST")?.unwrap_or(false) { bucket.virtual_host()? } else { bucket }
+  Ok(match await env.get("KURA_ADDRESS")? {
+    Some(address) => bucket.at(address),
+    None => bucket,
+  })
+}
+
+async fn upload(bucket: kura.Bucket, path: String, key: String, content_type: String) -> Result[Unit, String] effects { Async, Clock, FileSystem, Network } {
+  let info = await Fs.metadata(path)?
+  let source = await Fs.open_reader(path)?
+  defer {
+    let _ = await Io.close(source)
+  }
+  let _ = await kura.upload(bucket, key, source, info.size, kura.PutOptions { content_type, ..kura.put_options() })?
+  Ok(())
+}
+
+async fn download(bucket: kura.Bucket, key: String, path: String) -> Result[Unit, String] effects { Async, Clock, FileSystem, Network } {
+  let found = await bucket.open(key)?.ok_or("no such object")?
+  let target = await Fs.create_writer(path)?
+  let _ = await io.copy(found.body, target, DOWNLOAD_LIMIT)?
+  await Io.close(target)
+}
+
+/// Follow every page.
+async fn list(bucket: kura.Bucket, prefix: String) -> Result[Unit, String] effects { Async, Clock, Console, Network } {
+  let mut from: Option[String] = None
+  loop {
+    let page = await bucket.list(kura.ListOptions { prefix, from, ..kura.list_options() })?
+    for entry in page.entries { println(entry.size.to_string() + "\t" + entry.key) }
+    from = page.next
+    if from.is_none() {
+      return Ok(())
+    }
+  }
+}
+
+async fn run(args: Array[String]) -> Result[Unit, String] effects { Async, Clock, Console, Environment, FileSystem, Network } {
+  let bucket = await open_bucket()?
+  match args {
+    ["upload", path, key, content_type] => await upload(bucket, path, key, content_type),
+    ["download", key, path] => await download(bucket, key, path),
+    ["list", prefix] => await list(bucket, prefix),
+    ["delete", key] => await bucket.delete(key),
+    ["download-url", key, seconds] => {
+      println(await bucket.presign_get(key, seconds.to_int().ok_or("invalid seconds")?)?)
+      Ok(())
+    },
+    ["upload-url", key, seconds, content_type] => {
+      println(await bucket.presign_put(key, seconds.to_int().ok_or("invalid seconds")?, content_type)?)
+      Ok(())
+    },
+    ["verify"] => await scenarios.verify(bucket),
+    ["verify-denied"] => await scenarios.verify_denied(bucket),
+    _ => Err("usage: upload | download | list | delete | download-url | upload-url"),
+  }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Console, Environment, FileSystem, Network } {
+  await run(await Cli.args()?)
+}

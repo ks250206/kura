@@ -1,0 +1,339 @@
+import std.bytes
+import std.hash
+import std.http
+import std.io
+import std.net
+import std.time
+import std.url
+import std.web
+import std.xml
+import list.{ListOptions, Page, list_query, parse_page}
+import presign.{Presign, presign_options, presigned_query}
+import sign.{Credentials, Signer, authorization, encode_path, encode_query}
+import wire
+
+const UNSIGNED: String = "UNSIGNED-PAYLOAD"
+const MAX_PUT: Int = 5368709120
+
+pub struct Bucket {
+  name: String,
+  region: String,
+  credentials: Credentials,
+  scheme: String,
+  /// Without the port. IPv6 addresses keep their brackets.
+  host: String,
+  port: Int,
+  address: Option[String],
+  in_host: Bool,
+}
+
+fn valid_name(name: String) -> Bool {
+  name.len() >= 3 && name.len() <= 63 && name.chars().all(fn(c: Char) { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' }) && !name.contains("..") && !name.starts_with(".") && !name.ends_with(".")
+}
+
+fn valid_region(region: String) -> Bool {
+  !region.is_empty() && region.chars().all(fn(c: Char) { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' })
+}
+
+/// `endpoint` is the service, such as "https://s3.ap-northeast-1.amazonaws.com"
+/// or "http://127.0.0.1:9000". No connection is made here.
+pub fn bucket(name: String, region: String, endpoint: String, credentials: Credentials) -> Result[Bucket, String] {
+  if !valid_name(name) {
+    return Err("invalid bucket name")
+  }
+  if !valid_region(region) {
+    return Err("invalid S3 region")
+  }
+  let at = url.parse(endpoint)?
+  if (at.scheme != "http" && at.scheme != "https") || at.host.is_empty() || at.userinfo.is_some() || at.path != "/" || at.query.is_some() || at.fragment.is_some() {
+    return Err("expected an S3 endpoint such as https://s3.example.com")
+  }
+  let port = at.port.unwrap_or(if at.scheme == "https" { 443 } else { 80 })
+  Ok(Bucket { name, region, credentials, scheme: at.scheme, host: at.host, port, address: None, in_host: false })
+}
+
+pub struct PutOptions {
+  pub content_type: String = "application/octet-stream",
+  pub cache_control: Option[String] = None,
+  /// Lower-case names without the x-amz-meta- prefix, ASCII values.
+  pub metadata: Array[(String, String)] = [],
+}
+
+pub fn put_options() -> PutOptions {
+  PutOptions { .. }
+}
+
+pub struct Stored {
+  pub etag: String,
+  /// Set when the bucket keeps versions.
+  pub version: Option[String],
+}
+
+pub struct Info {
+  /// The size of the part when only a range was requested.
+  pub size: Int,
+  pub etag: String,
+  pub content_type: String,
+  /// An HTTP date.
+  pub modified: String,
+  pub metadata: Array[(String, String)],
+}
+
+/// Read `body` with Io or std.io. A truncated body ends in an error.
+pub struct Download {
+  pub info: Info,
+  pub body: TcpStream,
+}
+
+// Repeated spaces are refused because servers disagree on how to sign them.
+fn header_value(value: String) -> Result[String, String] {
+  if value.is_empty() || value.starts_with(" ") || value.ends_with(" ") || value.contains("  ") || !value.chars().all(fn(c: Char) { c >= ' ' && c <= '~' }) {
+    return Err("expected ASCII header values without repeated or outer spaces")
+  }
+  Ok(value)
+}
+
+fn put_headers(options: PutOptions) -> Result[Array[(String, String)], String] {
+  let mut headers = [("content-type", header_value(options.content_type)?)]
+  if let Some(value) = options.cache_control { headers = headers.push(("cache-control", header_value(value)?)) }
+  let mut seen: Array[String] = []
+  for (name, value) in options.metadata {
+    if name.is_empty() || seen.contains(name) || !name.chars().all(fn(c: Char) { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }) {
+      return Err("invalid or repeated metadata name")
+    }
+    seen = seen.push(name)
+    headers = headers.push(("x-amz-meta-" + name, header_value(value)?))
+  }
+  Ok(headers)
+}
+
+fn info_of(headers: Array[(String, String)]) -> Result[Info, String] {
+  let mut metadata: Array[(String, String)] = []
+  for (name, value) in headers {
+    if let Some(short) = name.to_lower().strip_prefix("x-amz-meta-") { metadata = metadata.push((short, value)) }
+  }
+  Ok(Info {
+    size: http.header(headers, "content-length").and_then(fn(n: String) { n.to_int() }).ok_or("missing Content-Length in the S3 response")?,
+    etag: http.header(headers, "etag").unwrap_or(""),
+    content_type: http.header(headers, "content-type").unwrap_or(""),
+    modified: http.header(headers, "last-modified").unwrap_or(""),
+    metadata,
+  })
+}
+
+fn error_code(body: Array[Int]) -> (String, String) {
+  let found = bytes.from_utf8(body).and_then(fn(text: String) { xml.parse(text) })
+  match found {
+    Ok(root) => {
+      let part = fn(name: String) { root.first_child(name).map(fn(e: xml.Element) { e.text_content() }).unwrap_or("") }
+      (part("Code"), part("Message"))
+    },
+    Err(_) => ("", ""),
+  }
+}
+
+fn refusal(status: Int, body: Array[Int]) -> String {
+  let (code, message) = error_code(body)
+  ("S3 " + status.to_string() + " " + code + ": " + message).trim_end_matches(": ").trim()
+}
+
+fn stored(status: Int, headers: Array[(String, String)], body: Array[Int]) -> Result[Stored, String] {
+  if status != 200 {
+    return Err(refusal(status, body))
+  }
+  Ok(Stored { etag: http.header(headers, "etag").unwrap_or(""), version: http.header(headers, "x-amz-version-id") })
+}
+
+// Shiki 0.14.1 crashes when an argument of an awaited method call uses its
+// receiver again, so such arguments are bound to a name first.
+impl Bucket {
+  /// Connect to this numeric address, such as "203.0.113.7:443", instead of
+  /// asking DNS. The certificate and the signature still use the endpoint.
+  pub fn at(self: Self, address: String) -> Bucket {
+    Bucket { address: Some(address), ..self }
+  }
+
+  /// Name the bucket in the host, as in https://name.s3.example.com.
+  pub fn virtual_host(self: Self) -> Result[Bucket, String] {
+    if self.scheme != "https" {
+      return Err("a bucket name in the host needs https")
+    }
+    Ok(Bucket { in_host: true, ..self })
+  }
+
+  fn host_name(self: Self) -> String {
+    if self.in_host { self.name + "." + self.host } else { self.host }
+  }
+
+  fn authority(self: Self) -> String {
+    let usual = if self.scheme == "https" { 443 } else { 80 }
+    if self.port == usual { self.host_name() } else { self.host_name() + ":" + self.port.to_string() }
+  }
+
+  fn root(self: Self) -> String {
+    if self.in_host { "/" } else { "/" + self.name }
+  }
+
+  fn path(self: Self, key: String) -> Result[String, String] {
+    if key.is_empty() || key.byte_len() > 1024 {
+      return Err("expected an object key of 1 to 1024 bytes")
+    }
+    Ok((if self.in_host { "/" } else { "/" + self.name + "/" }) + encode_path(key)?)
+  }
+
+  fn signer(self: Self, now: time.Timestamp) -> Signer {
+    Signer { credentials: self.credentials, region: self.region, now }
+  }
+
+  async fn connect_to(self: Self) -> Result[String, String] effects { Async, Network } {
+    if let Some(address) = self.address {
+      return Ok(address)
+    }
+    let host = self.host_name()
+    let numeric = host.starts_with("[") || host.chars().all(fn(c: Char) { (c >= '0' && c <= '9') || c == '.' })
+    if numeric {
+      return Ok(host + ":" + self.port.to_string())
+    }
+    await net.dns_resolve(host, self.port)?.first().ok_or("the S3 endpoint has no permitted address")
+  }
+
+  // Every listed header is signed, together with the host. std.web names the
+  // address as the host of plain HTTP and accepts no other name.
+  async fn signed(self: Self, address: String, method: String, path: String, query: String, headers: Array[(String, String)], payload_hash: String) -> Result[Array[(String, String)], String] effects { Async, Clock } {
+    let signer = self.signer(await time.now()?)
+    let host = if self.scheme == "https" { self.authority() } else { address }
+    let mut all = headers.concat([("host", host), ("x-amz-content-sha256", payload_hash), ("x-amz-date", signer.stamp()?)])
+    if let Some(token) = self.credentials.token() { all = all.push(("x-amz-security-token", token)) }
+    Ok(all.push(("authorization", authorization(signer, method, path, query, all, payload_hash)?)))
+  }
+
+  async fn request(self: Self, method: String, path: String, query: String, headers: Array[(String, String)]) -> Result[web.StreamResponse, String] effects { Async, Clock, Network } {
+    let address = await self.connect_to()?
+    let headers = await self.signed(address, method, path, query, headers, hash.sha256([])?)?
+    let target = if query.is_empty() { path } else { path + "?" + query }
+    // The transport adds the host itself.
+    let rest = headers.iter().filter(fn(h: (String, String)) { h.0 != "host" }).collect()
+    let req = http.Request { method, path: target, headers: rest, body: [] }
+    if self.scheme == "https" {
+      return await web.https_stream(self.host_name(), address, req, web.stream_options())
+    }
+    await web.request_stream(address, req, web.stream_options())
+  }
+
+  /// Store bytes held in memory. The server verifies their SHA-256.
+  pub async fn put(self: Self, key: String, data: Array[Int], options: PutOptions) -> Result[Stored, String] effects { Async, Clock, Network } {
+    await put_from(self, key, await io.from_bytes(data)?, data.len(), hash.sha256(data)?, options)
+  }
+
+  async fn open_with(self: Self, key: String, headers: Array[(String, String)], expected: Int) -> Result[Option[Download], String] effects { Async, Clock, Network } {
+    let path = self.path(key)?
+    let reply = await self.request("GET", path, "", headers)?
+    if reply.status == expected {
+      return Ok(Some(Download { info: info_of(reply.headers)?, body: reply.body }))
+    }
+    let body = await io.read_to_end(reply.body, 65536)?
+    if reply.status == 404 && error_code(body).0 == "NoSuchKey" {
+      return Ok(None)
+    }
+    Err(refusal(reply.status, body))
+  }
+
+  /// Start a download. None means that the object does not exist.
+  pub async fn open(self: Self, key: String) -> Result[Option[Download], String] effects { Async, Clock, Network } {
+    await self.open_with(key, [], 200)
+  }
+
+  /// Start a download of the bytes `first` to `last`, both included.
+  pub async fn open_range(self: Self, key: String, first: Int, last: Int) -> Result[Option[Download], String] effects { Async, Clock, Network } {
+    if first < 0 || last < first {
+      return Err("invalid byte range")
+    }
+    await self.open_with(key, [("range", "bytes=" + first.to_string() + "-" + last.to_string())], 206)
+  }
+
+  /// Read a whole object of at most `limit` bytes into memory.
+  pub async fn get(self: Self, key: String, limit: Int) -> Result[Option[Array[Int]], String] effects { Async, Clock, Network } {
+    let Some(found) = await self.open(key)? else {
+      return Ok(None)
+    }
+    if found.info.size > limit {
+      await io.close_reader(found.body)?
+      return Err("the object exceeds " + limit.to_string() + " bytes")
+    }
+    Ok(Some(await io.read_to_end(found.body, limit)?))
+  }
+
+  /// None also stands for a missing bucket, because HEAD has no error body.
+  pub async fn head(self: Self, key: String) -> Result[Option[Info], String] effects { Async, Clock, Network } {
+    let path = self.path(key)?
+    let reply = await self.request("HEAD", path, "", [])?
+    match reply.status {
+      200 => Ok(Some(info_of(reply.headers)?)),
+      404 => Ok(None),
+      _ => Err(refusal(reply.status, [])),
+    }
+  }
+
+  /// Deleting an object that does not exist also succeeds.
+  pub async fn delete(self: Self, key: String) -> Result[Unit, String] effects { Async, Clock, Network } {
+    let path = self.path(key)?
+    let reply = await self.request("DELETE", path, "", [])?
+    let body = await io.read_to_end(reply.body, 65536)?
+    if reply.status == 204 || reply.status == 200 { Ok(()) } else { Err(refusal(reply.status, body)) }
+  }
+
+  /// One page of keys in the order of their UTF-8 bytes.
+  pub async fn list(self: Self, options: ListOptions) -> Result[Page, String] effects { Async, Clock, Network } {
+    let root = self.root()
+    let reply = await self.request("GET", root, encode_query(list_query(options)?)?, [])?
+    let body = await io.read_to_end(reply.body, 8388608)?
+    if reply.status != 200 {
+      return Err(refusal(reply.status, body))
+    }
+    parse_page(bytes.from_utf8(body)?)
+  }
+
+  /// A URL that allows one method on one object until it expires. `now` is a
+  /// parameter so that the result can be reproduced.
+  pub fn presign(self: Self, now: time.Timestamp, method: String, key: String, seconds: Int, options: Presign) -> Result[String, String] {
+    if !["GET", "HEAD", "PUT", "DELETE"].contains(method) {
+      return Err("expected GET, HEAD, PUT or DELETE")
+    }
+    if let Some(kind) = options.content_type {
+      let _ = header_value(kind)?
+    }
+    let path = self.path(key)?
+    let query = presigned_query(self.signer(now), method, (self.authority(), path), seconds, options)?
+    Ok(self.scheme + "://" + self.authority() + path + "?" + query)
+  }
+
+  /// A download URL for the next `seconds`, up to 7 days.
+  pub async fn presign_get(self: Self, key: String, seconds: Int) -> Result[String, String] effects { Async, Clock } {
+    self.presign(await time.now()?, "GET", key, seconds, presign_options())
+  }
+
+  /// An upload URL. The sender must use the same Content-Type.
+  pub async fn presign_put(self: Self, key: String, seconds: Int, content_type: String) -> Result[String, String] effects { Async, Clock } {
+    self.presign(await time.now()?, "PUT", key, seconds, Presign { content_type: Some(content_type), ..presign_options() })
+  }
+}
+
+// Not methods: Shiki 0.14.1 native builds reject methods with type parameters.
+
+async fn put_from[R: Reader](bucket: Bucket, key: String, source: R, size: Int, payload_hash: String, options: PutOptions) -> Result[Stored, String] effects { Async, Clock, Network } {
+  if size < 0 || size > MAX_PUT {
+    return Err("expected an object of 0 bytes to 5 GiB")
+  }
+  let path = bucket.path(key)?
+  let address = await bucket.connect_to()?
+  let headers = await bucket.signed(address, "PUT", path, "", put_headers(options)?, payload_hash)?
+  let name = if bucket.scheme == "https" { Some(bucket.host_name()) } else { None }
+  let reply = await wire.put(name, address, path, headers, source, size)?
+  stored(reply.status, reply.headers, reply.body)
+}
+
+/// Store everything `source` holds without collecting it in memory. `size`
+/// must be its exact length in bytes. Otherwise nothing is stored.
+pub async fn upload[R: Reader](bucket: Bucket, key: String, source: R, size: Int, options: PutOptions) -> Result[Stored, String] effects { Async, Clock, Network } {
+  await put_from(bucket, key, source, size, UNSIGNED, options)
+}

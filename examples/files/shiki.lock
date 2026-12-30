@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "files",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "80b9ab3ccc178a610df63a505f05b4dd85f4acdc68aa16f87e8347222ef43b3c",
+      "license": null,
+      "effects": [],
+      "dependencies": {
+        "kura": 1
+      }
+    },
+    {
+      "name": "kura",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "9728c8cc3aaa23d09d56d69e3daba0fc19c56eb7333215c389c3bd6af51689ef",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Network"
+      ],
+      "dependencies": {}
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+// Checks against a real server. scripts/check-server.sh runs them.
+import kura
+import std.bytes
+import std.io
+
+async fn verify_object(bucket: kura.Bucket) -> Result[Unit, String] effects { Async, Clock, Network } {
+  // Longer than the default body limit of std.web, with every byte value.
+  let mut data: Array[Int] = []
+  for i in 0..<100000 { data = data.push(i % 256) }
+  let key = "議事録/a b+c&d=~!*'()$@,;:?#%.bin"
+  let options = kura.PutOptions { content_type: "image/png", cache_control: Some("max-age=60"), metadata: [("owner", "ops team")] }
+  let stored = await bucket.put(key, data, options)?
+  assert stored.etag.len() == 34
+  assert await bucket.get(key, 100000)? == Some(data)
+  assert (await bucket.get(key, 99999)).is_err()
+  let info = await bucket.head(key)?.unwrap()
+  assert info.size == 100000 && info.content_type == "image/png" && info.etag == stored.etag
+  assert info.metadata == [("owner", "ops team")]
+  let part = await bucket.open_range(key, 255, 257)?.unwrap()
+  assert part.info.size == 3
+  assert await io.read_to_end(part.body, 10)? == [255, 0, 1]
+  assert (await bucket.open_range(key, 100000, 100001)).is_err()
+  await bucket.delete(key)?
+  await bucket.delete(key)?
+  assert await bucket.head(key)?.is_none()
+  assert await bucket.get(key, 1)?.is_none()
+  Ok(())
+}
+
+async fn verify_sizes(bucket: kura.Bucket) -> Result[Unit, String] effects { Async, Clock, Network } {
+  let _ = await bucket.put("empty", [], kura.put_options())?
+  assert await bucket.get("empty", 0)? == Some([])
+  // A wrong size must leave the old object as it is.
+  let _ = await bucket.put("sized", [1, 2, 3], kura.put_options())?
+  for size in [0, 5, 7] {
+    let source = await io.from_text("abcdef")?
+    assert (await kura.upload(bucket, "sized", source, size, kura.put_options())).is_err()
+  }
+  assert await bucket.get("sized", 3)? == Some([1, 2, 3])
+  let source = await io.from_text("abcdef")?
+  let _ = await kura.upload(bucket, "sized", source, 6, kura.put_options())?
+  assert await bucket.get("sized", 6)? == Some(bytes.utf8("abcdef")?)
+  await bucket.delete("empty")?
+  await bucket.delete("sized")
+}
+
+async fn verify_list(bucket: kura.Bucket) -> Result[Unit, String] effects { Async, Clock, Network } {
+  let keys = ["list/a +%.txt", "list/b&<>.txt", "list/sub/c.txt", "list/sub/d.txt", "list/雪.txt"]
+  for key in keys {
+    let _ = await bucket.put(key, [1], kura.put_options())?
+  }
+  let mut found: Array[String] = []
+  let mut from: Option[String] = None
+  let mut pages = 0
+  loop {
+    let page = await bucket.list(kura.ListOptions { prefix: "list/", limit: 2, from, ..kura.list_options() })?
+    for entry in page.entries { found = found.push(entry.key) }
+    pages += 1
+    from = page.next
+    if from.is_none() { break }
+  }
+  assert found == keys && pages == 3
+  let page = await bucket.list(kura.ListOptions { prefix: "list/", delimiter: Some("/"), ..kura.list_options() })?
+  assert page.entries.len() == 3 && page.prefixes == ["list/sub/"] && page.next.is_none()
+  assert page.entries[0].size == 1 && page.entries[0].etag.len() == 34
+  for key in keys { await bucket.delete(key)? }
+  let page = await bucket.list(kura.ListOptions { prefix: "list/", ..kura.list_options() })?
+  assert page.entries.is_empty()
+  Ok(())
+}
+
+pub async fn verify(bucket: kura.Bucket) -> Result[Unit, String] effects { Async, Clock, Console, Network } {
+  await verify_object(bucket)?
+  await verify_sizes(bucket)?
+  await verify_list(bucket)?
+  println("objects OK")
+  Ok(())
+}
+
+fn refused[T](result: Result[T, String], code: String) -> Bool {
+  match result {
+    Ok(_) => false,
+    Err(message) => message.contains(code),
+  }
+}
+
+/// With a wrong secret, every operation names the server's reason.
+pub async fn verify_denied(bucket: kura.Bucket) -> Result[Unit, String] effects { Async, Clock, Console, Network } {
+  let code = "403 SignatureDoesNotMatch"
+  assert refused(await bucket.put("denied", [1], kura.put_options()), code)
+  assert refused(await bucket.get("denied", 1), code)
+  assert refused(await bucket.delete("denied"), code)
+  assert refused(await bucket.list(kura.list_options()), code)
+  assert refused(await bucket.head("denied"), "S3 403")
+  println("refusals OK")
+  Ok(())
+}
