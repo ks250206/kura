@@ -17,7 +17,7 @@
       "name": "kura",
       "version": "0.1.0",
       "source": "path",
-      "sha256": "9728c8cc3aaa23d09d56d69e3daba0fc19c56eb7333215c389c3bd6af51689ef",
+      "sha256": "d5f9772c2230cde2847f724929da5849862f5f73fcfed8f61c641d0a1243669c",
       "license": "MIT",
       "effects": [
         "Async",

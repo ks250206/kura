@@ -145,7 +145,7 @@ fn stored(status: Int, headers: Array[(String, String)], body: Array[Int]) -> Re
 }
 
 // Shiki 0.14.1 crashes when an argument of an awaited method call uses its
-// receiver again, so such arguments are bound to a name first.
+// receiver again, so such arguments are bound to a name first. (shiki-lang#1125)
 impl Bucket {
   /// Connect to this numeric address, such as "203.0.113.7:443", instead of
   /// asking DNS. The certificate and the signature still use the endpoint.
@@ -318,7 +318,8 @@ impl Bucket {
   }
 }
 
-// Not methods: Shiki 0.14.1 native builds reject methods with type parameters.
+// Not methods: Shiki 0.14.1 native builds reject async methods with type
+// parameters. (shiki-lang#1126)
 
 async fn put_from[R: Reader](bucket: Bucket, key: String, source: R, size: Int, payload_hash: String, options: PutOptions) -> Result[Stored, String] effects { Async, Clock, Network } {
   if size < 0 || size > MAX_PUT {
