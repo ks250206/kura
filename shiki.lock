@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "kura",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "cec859f0188c83984e9110a61fa83985b761e078d0bbbaae4883f8b816281976",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {}
+    }
+  ]
+}

@@ -1,0 +1,100 @@
+import std.bytes
+import std.crypto
+import std.hash
+import std.time
+import std.url
+
+pub struct Credentials {
+  access_key: String,
+  secret_key: String,
+  session_token: Option[String],
+}
+
+fn printable(value: String) -> Bool {
+  !value.is_empty() && value.chars().all(fn(c: Char) { c > ' ' && c <= '~' })
+}
+
+pub fn credentials(access_key: String, secret_key: String) -> Result[Credentials, String] {
+  if !printable(access_key) || !printable(secret_key) || access_key.contains("/") {
+    return Err("invalid S3 credentials")
+  }
+  Ok(Credentials { access_key, secret_key, session_token: None })
+}
+
+impl Credentials {
+  /// Temporary credentials also carry a session token.
+  pub fn with_token(self: Self, token: String) -> Result[Credentials, String] {
+    if !printable(token) {
+      return Err("invalid S3 session token")
+    }
+    Ok(Credentials { session_token: Some(token), ..self })
+  }
+
+  pub fn token(self: Self) -> Option[String] { self.session_token }
+}
+
+/// Everything a signature depends on besides the request itself.
+pub struct Signer {
+  pub credentials: Credentials,
+  pub region: String,
+  pub now: time.Timestamp,
+}
+
+/// Percent-encode an object path. Slashes separate segments and stay as they are.
+pub fn encode_path(path: String) -> Result[String, String] {
+  let mut parts: Array[String] = []
+  for part in path.split("/") {
+    parts = parts.push(url.encode(part)?)
+  }
+  Ok(parts.join("/"))
+}
+
+/// The query string in the order the signature requires.
+pub fn encode_query(fields: Array[(String, String)]) -> Result[String, String] {
+  let mut parts: Array[(String, String)] = []
+  for (name, value) in fields {
+    parts = parts.push((url.encode(name)?, url.encode(value)?))
+  }
+  Ok(parts.sorted().iter().map(fn(p: (String, String)) { p.0 + "=" + p.1 }).collect().join("&"))
+}
+
+pub fn signed_names(headers: Array[(String, String)]) -> String {
+  headers.sorted().iter().map(fn(h: (String, String)) { h.0 }).collect().join(";")
+}
+
+/// Header names must be lower case and every listed header is signed.
+pub fn canonical_request(method: String, path: String, query: String, headers: Array[(String, String)], payload_hash: String) -> String {
+  let lines = headers.sorted().iter().map(fn(h: (String, String)) { h.0 + ":" + h.1 + "\n" }).collect().join("")
+  [method, path, query, lines, signed_names(headers), payload_hash].join("\n")
+}
+
+impl Signer {
+  /// The basic ISO 8601 form, such as 20130524T000000Z.
+  pub fn stamp(self: Self) -> Result[String, String] {
+    self.now.format_with("%Y%m%dT%H%M%SZ", "UTC")
+  }
+
+  pub fn scope(self: Self) -> Result[String, String] {
+    Ok(self.now.format_with("%Y%m%d", "UTC")? + "/" + self.region + "/s3/aws4_request")
+  }
+
+  pub fn credential(self: Self) -> Result[String, String] {
+    Ok(self.credentials.access_key + "/" + self.scope()?)
+  }
+}
+
+pub fn signature(signer: Signer, canonical: String) -> Result[String, String] {
+  let scope = signer.scope()?
+  let mut key = bytes.utf8("AWS4" + signer.credentials.secret_key)?
+  for part in scope.split("/") {
+    key = crypto.hmac_sha256(key, bytes.utf8(part)?)?
+  }
+  let text = ["AWS4-HMAC-SHA256", signer.stamp()?, scope, hash.sha256_text(canonical)?].join("\n")
+  bytes.hex(crypto.hmac_sha256(key, bytes.utf8(text)?)?)
+}
+
+/// The authorization header of a request.
+pub fn authorization(signer: Signer, method: String, path: String, query: String, headers: Array[(String, String)], payload_hash: String) -> Result[String, String] {
+  let mark = signature(signer, canonical_request(method, path, query, headers, payload_hash))?
+  Ok("AWS4-HMAC-SHA256 Credential=" + signer.credential()? + ",SignedHeaders=" + signed_names(headers) + ",Signature=" + mark)
+}

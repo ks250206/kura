@@ -1,0 +1,120 @@
+import std.bytes
+import std.http
+import std.io
+
+// std.web sends streamed bodies without a Content-Length, which S3 refuses.
+// This is one HTTP/1.1 exchange that states the size and waits for the
+// server's consent before the body.
+
+const HEAD_LIMIT: Int = 65536
+
+pub struct Reply {
+  pub status: Int,
+  pub headers: Array[(String, String)],
+  pub body: Array[Int],
+}
+
+async fn head(stream: TcpStream) -> Result[(Int, Array[(String, String)]), String] effects { Async, Network } {
+  let line = await io.read_line(stream)?.ok_or("S3 closed the connection")?
+  let parts = line.split(" ")
+  if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") {
+    return Err("invalid HTTP response")
+  }
+  let status = parts[1].to_int().ok_or("invalid HTTP status")?
+  let mut headers: Array[(String, String)] = []
+  let mut size = 0
+  loop {
+    let field = await io.read_line(stream)?.ok_or("S3 closed the connection")?
+    if field.is_empty() {
+      return Ok((status, headers))
+    }
+    size += field.byte_len()
+    if size > HEAD_LIMIT {
+      return Err("HTTP headers exceed 64 KiB")
+    }
+    let (name, value) = field.split_once(":").ok_or("invalid HTTP header")?
+    headers = headers.push((name.to_lower(), value.trim()))
+  }
+}
+
+async fn chunked(stream: TcpStream, limit: Int) -> Result[Array[Int], String] effects { Async, Network } {
+  let mut data: Array[Int] = []
+  loop {
+    let line = await io.read_line(stream)?.ok_or("S3 closed the connection")?
+    let digits = line.split(";")[0].trim()
+    let raw = bytes.from_hex(if digits.len() % 2 == 1 { "0" + digits } else { digits })?
+    let mut size = 0
+    for b in raw { size = size * 256 + b }
+    if raw.is_empty() || raw.len() > 4 || data.len() + size > limit {
+      return Err("S3 response too large")
+    }
+    if size == 0 {
+      return Ok(data)
+    }
+    data = data.concat(await io.read_exact(stream, size)?)
+    let _ = await io.read_line(stream)?
+  }
+}
+
+async fn body_of(stream: TcpStream, headers: Array[(String, String)]) -> Result[Array[Int], String] effects { Async, Network } {
+  if http.header(headers, "transfer-encoding").is_some() {
+    return await chunked(stream, HEAD_LIMIT)
+  }
+  match http.header(headers, "content-length") {
+    None => await io.read_to_end(stream, HEAD_LIMIT),
+    Some(text) => {
+      let size = text.to_int().ok_or("invalid Content-Length")?
+      if size < 0 || size > HEAD_LIMIT {
+        return Err("S3 response too large")
+      }
+      await io.read_exact(stream, size)
+    },
+  }
+}
+
+async fn at_end[R: Reader](source: R) -> Result[Unit, String] effects { Async, Network } {
+  match await io.read(source, 1)? {
+    Some(_) => Err("the source is longer than the stated size"),
+    None => Ok(()),
+  }
+}
+
+// The server stores the object once it has every byte. The last part is
+// therefore held back until the source has ended at the stated size.
+async fn send_body[R: Reader](stream: TcpStream, source: R, size: Int) -> Result[Unit, String] effects { Async, Network } {
+  let mut left = size
+  while left > 0 {
+    let part = await io.read(source, if left < 65536 { left } else { 65536 })?.ok_or("the source ended before the stated size")?
+    left -= part.len()
+    if left == 0 { await at_end(source)? }
+    await io.write_bytes(stream, part)?
+  }
+  Ok(())
+}
+
+async fn exchange[R: Reader](stream: TcpStream, request: String, source: R, size: Int) -> Result[Reply, String] effects { Async, Network } {
+  await io.write(stream, request)?
+  let (status, headers) = await head(stream)?
+  if status != 100 {
+    return Ok(Reply { status, headers, body: await body_of(stream, headers)? })
+  }
+  await send_body(stream, source, size)?
+  let (status, headers) = await head(stream)?
+  Ok(Reply { status, headers, body: await body_of(stream, headers)? })
+}
+
+/// Send `source` as the body of a PUT. `name` is the TLS host name, or None
+/// for plain HTTP. Header values must already be free of control characters.
+pub async fn put[R: Reader](name: Option[String], address: String, path: String, headers: Array[(String, String)], source: R, size: Int) -> Result[Reply, String] effects { Async, Network } {
+  if size == 0 { await at_end(source)? }
+  let stream = match name {
+    Some(host) => await Tcp.connect_tls(host, address)?,
+    None => await Tcp.connect(address)?,
+  }
+  defer {
+    let _ = await Tcp.close(stream)
+  }
+  let fields = headers.concat([("content-length", size.to_string()), ("expect", "100-continue"), ("connection", "close")])
+  let request = "PUT " + path + " HTTP/1.1\r\n" + fields.iter().map(fn(h: (String, String)) { h.0 + ": " + h.1 + "\r\n" }).collect().join("") + "\r\n"
+  await exchange(stream, request, source, size)
+}

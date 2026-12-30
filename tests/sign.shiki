@@ -1,0 +1,66 @@
+import kura
+import std.hash
+import std.time
+
+// The worked examples of the Amazon S3 API reference.
+const DOC_HOST: String = "examplebucket.s3.amazonaws.com"
+
+fn doc_credentials() -> kura.Credentials {
+  kura.credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY").unwrap()
+}
+
+fn doc_time() -> time.Timestamp { time.parse("2013-05-24T00:00:00Z").unwrap() }
+
+fn doc_signature(method: String, path: String, query: Array[(String, String)], headers: Array[(String, String)], body: String) -> String {
+  let digest = hash.sha256_text(body).unwrap()
+  let all = headers.concat([("host", DOC_HOST), ("x-amz-content-sha256", digest), ("x-amz-date", "20130524T000000Z")])
+  let signer = kura.Signer { credentials: doc_credentials(), region: "us-east-1", now: doc_time() }
+  let canonical = kura.canonical_request(method, kura.encode_path(path).unwrap(), kura.encode_query(query).unwrap(), all, digest)
+  kura.signature(signer, canonical).unwrap()
+}
+
+@test fn header_signatures_match_the_aws_examples() {
+  assert doc_signature("GET", "/test.txt", [], [("range", "bytes=0-9")], "") == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+  assert doc_signature("PUT", "/test$file.text", [], [("date", "Fri, 24 May 2013 00:00:00 GMT"), ("x-amz-storage-class", "REDUCED_REDUNDANCY")], "Welcome to Amazon S3.") == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+  assert doc_signature("GET", "/", [("lifecycle", "")], [], "") == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+  assert doc_signature("GET", "/", [("prefix", "J"), ("max-keys", "2")], [], "") == "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+}
+
+@test fn presigned_url_matches_the_aws_example() {
+  let store = kura.bucket("examplebucket", "us-east-1", "https://s3.amazonaws.com", doc_credentials()).unwrap().virtual_host().unwrap()
+  let link = store.presign(doc_time(), "GET", "test.txt", 86400, kura.presign_options()).unwrap()
+  assert link == "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+}
+
+@test fn temporary_credentials_and_options_are_part_of_the_url() {
+  let keys = doc_credentials().with_token("a/b+c=").unwrap()
+  let store = kura.bucket("photos", "us-east-1", "http://127.0.0.1:9000", keys).unwrap()
+  let named = store.presign(doc_time(), "GET", "a b/雪.txt", 60, kura.Presign { download_name: Some("報告 1.txt"), ..kura.presign_options() }).unwrap()
+  assert named.starts_with("http://127.0.0.1:9000/photos/a%20b/%E9%9B%AA.txt?X-Amz-Algorithm=")
+  assert named.contains("&X-Amz-Security-Token=a%2Fb%2Bc%3D&")
+  assert named.contains("&response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27%25E5%25A0%25B1%25E5%2591%258A%25201.txt&")
+  let typed = store.presign(doc_time(), "PUT", "a", 60, kura.Presign { content_type: Some("image/png"), ..kura.presign_options() }).unwrap()
+  assert typed.contains("&X-Amz-SignedHeaders=content-type%3Bhost&")
+  assert store.presign(doc_time(), "GET", "a", 60, kura.Presign { content_type: Some("image/png"), ..kura.presign_options() }).is_err()
+}
+
+@test fn invalid_settings_are_rejected() {
+  let keys = doc_credentials()
+  assert kura.credentials("", "s").is_err()
+  assert kura.credentials("a", "s\nx: y").is_err()
+  for name in ["", "ab", "Upper", "a/b", "a..b", ".abc"] {
+    assert kura.bucket(name, "us-east-1", "https://s3.example.com", keys).is_err()
+  }
+  for endpoint in ["s3.example.com", "ftp://s3.example.com", "https://u:p@s3.example.com", "https://s3.example.com/path", "https://s3.example.com/?a=b"] {
+    assert kura.bucket("photos", "us-east-1", endpoint, keys).is_err()
+  }
+  assert kura.bucket("photos", "us/east", "https://s3.example.com", keys).is_err()
+  let store = kura.bucket("photos", "us-east-1", "http://s3.example.com", keys).unwrap()
+  assert store.virtual_host().is_err()
+  assert store.presign(doc_time(), "GET", "", 60, kura.presign_options()).is_err()
+  assert store.presign(doc_time(), "GET", "あ".repeat(342), 60, kura.presign_options()).is_err()
+  assert store.presign(doc_time(), "POST", "a", 60, kura.presign_options()).is_err()
+  for seconds in [0, 604801] {
+    assert store.presign(doc_time(), "GET", "a", seconds, kura.presign_options()).is_err()
+  }
+}

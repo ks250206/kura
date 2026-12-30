@@ -1,0 +1,71 @@
+import std.url
+import std.xml
+
+pub struct ListOptions {
+  pub prefix: String = "",
+  /// With "/", keys below a deeper slash are grouped into `prefixes`.
+  pub delimiter: Option[String] = None,
+  pub limit: Int = 1000,
+  /// `next` of the previous page.
+  pub from: Option[String] = None,
+}
+
+pub fn list_options() -> ListOptions {
+  ListOptions { .. }
+}
+
+pub struct Entry {
+  pub key: String,
+  pub size: Int,
+  pub etag: String,
+  /// ISO 8601 in UTC, as sent by the server.
+  pub modified: String,
+}
+
+pub struct Page {
+  pub entries: Array[Entry],
+  pub prefixes: Array[String],
+  /// None on the last page.
+  pub next: Option[String],
+}
+
+pub fn list_query(options: ListOptions) -> Result[Array[(String, String)], String] {
+  if options.limit < 1 || options.limit > 1000 {
+    return Err("expected a page size of 1 to 1000")
+  }
+  let mut fields = [("list-type", "2"), ("encoding-type", "url"), ("max-keys", options.limit.to_string()), ("prefix", options.prefix)]
+  if let Some(mark) = options.delimiter { fields = fields.push(("delimiter", mark)) }
+  if let Some(token) = options.from { fields = fields.push(("continuation-token", token)) }
+  Ok(fields)
+}
+
+fn field(parent: xml.Element, name: String) -> Result[String, String] {
+  Ok(parent.first_child(name).ok_or("missing " + name + " in the S3 list")?.text_content())
+}
+
+// Keys are form-encoded, so that XML can carry every character.
+fn decoded(text: String) -> Result[String, String] {
+  url.decode(text.replace("+", "%20"))
+}
+
+pub fn parse_page(text: String) -> Result[Page, String] {
+  let root = xml.parse_with(text, xml.ParseOptions { max_bytes: 8388608, max_depth: 16 })?
+  if root.name != "ListBucketResult" {
+    return Err("unexpected S3 list response")
+  }
+  let mut entries: Array[Entry] = []
+  for item in root.children_named("Contents") {
+    entries = entries.push(Entry {
+      key: decoded(field(item, "Key")?)?,
+      size: field(item, "Size")?.to_int().ok_or("invalid size in the S3 list")?,
+      etag: item.first_child("ETag").map(fn(e: xml.Element) { e.text_content() }).unwrap_or(""),
+      modified: field(item, "LastModified")?,
+    })
+  }
+  let mut prefixes: Array[String] = []
+  for item in root.children_named("CommonPrefixes") {
+    prefixes = prefixes.push(decoded(field(item, "Prefix")?)?)
+  }
+  let next = if field(root, "IsTruncated")? == "true" { Some(field(root, "NextContinuationToken")?) } else { None }
+  Ok(Page { entries, prefixes, next })
+}

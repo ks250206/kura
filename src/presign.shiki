@@ -1,0 +1,41 @@
+import std.url
+import sign.{Signer, canonical_request, encode_query, signature}
+
+pub struct Presign {
+  /// PUT only: the sender must use exactly this Content-Type.
+  pub content_type: Option[String] = None,
+  /// GET only: the browser saves the object under this name.
+  pub download_name: Option[String] = None,
+}
+
+pub fn presign_options() -> Presign {
+  Presign { .. }
+}
+
+/// The query of a presigned URL. `target` is the host and the encoded path.
+pub fn presigned_query(signer: Signer, method: String, target: (String, String), seconds: Int, options: Presign) -> Result[String, String] {
+  if seconds < 1 || seconds > 604800 {
+    return Err("expected an expiry of 1 second to 7 days")
+  }
+  if (options.content_type.is_some() && method != "PUT") || (options.download_name.is_some() && method != "GET") {
+    return Err("content_type is for PUT and download_name is for GET")
+  }
+  let mut headers = [("host", target.0)]
+  let mut names = "host"
+  if let Some(kind) = options.content_type {
+    headers = headers.push(("content-type", kind))
+    names = "content-type;host"
+  }
+  let mut fields = [
+    ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+    ("X-Amz-Credential", signer.credential()?),
+    ("X-Amz-Date", signer.stamp()?),
+    ("X-Amz-Expires", seconds.to_string()),
+    ("X-Amz-SignedHeaders", names),
+  ]
+  if let Some(token) = signer.credentials.token() { fields = fields.push(("X-Amz-Security-Token", token)) }
+  if let Some(name) = options.download_name { fields = fields.push(("response-content-disposition", "attachment; filename*=UTF-8''" + url.encode(name)?)) }
+  let query = encode_query(fields)?
+  let mark = signature(signer, canonical_request(method, target.1, query, headers, "UNSIGNED-PAYLOAD"))?
+  Ok(query + "&X-Amz-Signature=" + mark)
+}
