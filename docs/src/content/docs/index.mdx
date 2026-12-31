@@ -1,0 +1,56 @@
+---
+title: Kura 公式ガイド
+description: S3 互換ストレージへの保存・取得・一覧と期限付き URL 生成を行う Shiki ライブラリ Kura（蔵）の公式ガイド
+template: splash
+hero:
+  title: 'Kura <span>蔵</span>'
+  tagline: Shiki Edition 2026 向けの S3 互換オブジェクトストレージクライアントです。バイト列やストリームの保存・取得・範囲取得・削除・一覧に加え、ブラウザから直接送受信するための期限付き URL を AWS Signature Version 4 で安全に生成できます。
+  image:
+    html: '<img src="./hero.svg" alt="Kura の S3 互換ストレージ操作構成図" />'
+  actions:
+    - text: はじめる
+      link: ./guide/start/
+      icon: right-arrow
+    - text: API リファレンス
+      link: ./reference/api/
+      icon: open-book
+      variant: secondary
+---
+
+## バケット操作からブラウザ直接アップロードまで
+
+`kura` は認証情報とエンドポイントから `Bucket` を組み立て、メモリ上のデータ保存（SHA-256 照合付き）、最大 5 GiB のストリーミングアップロード・ダウンロード、ページング付き一覧取得、期限付き URL 生成を一貫した API で提供します。
+
+```shiki
+import kura
+
+let keys = kura.credentials(access_key, secret_key)?
+let bucket = kura.bucket("photos", "ap-northeast-1", "https://s3.example.com", keys)?
+
+let options = kura.PutOptions { content_type: "image/png", ..kura.put_options() }
+let stored = await bucket.put("cats/1.png", data, options)?
+
+match await bucket.get("cats/1.png", 1048576)? {
+  Some(bytes) => println(bytes.len()),
+  None => println("not found"),
+}
+
+// ブラウザから 10 分間だけ直接ダウンロードできる URL を発行する
+let download_url = await bucket.presign_get("cats/1.png", 600)?
+```
+
+> 署名計算（AWS Signature Version 4）は AWS 公式の計算例と一致することを確認しており、読み書きや期限付き URL の動作は MinIO で検査しています。Amazon S3 の実環境ではまだ検査していません。
+
+## 目的から探す
+
+- [導入と接続設定](./guide/start/)：`shiki.toml` への依存追加、認証情報とバケット作成、ポリシー設定、MinIO 検証環境の動かし方
+- [オブジェクト操作と一覧取得](./guide/objects/)：`put`・`upload`・`get`・`open`・`open_range`・`head`・`delete`・`list` の使い方とストリーミング送受信
+- [期限付き URL](./guide/presigned-urls/)：ブラウザからの直接アップロード・ダウンロード用 URL の生成、`Content-Type` 固定とダウンロードファイル名指定
+- [署名・セキュリティと運用](./guide/signing-and-security/)：AWS Signature Version 4、Shiki ホストポリシーと固定 IP 制約、エラー処理、検査済み範囲
+- [API リファレンス](./reference/api/)：`kura` が公開するすべての型・関数・メソッド・サブモジュール API の一覧
+
+## 関連するガイド
+
+- [Tehai（手配）](https://ks250206.github.io/tehai/)：SQLite / PostgreSQL を使った永続ジョブキューライブラリ。大きなファイルを Kura に保存し、後続の変換や解析を Tehai で非同期実行する構成に向いています。
+- [Michi（道）](https://ks250206.github.io/michi/)：Shiki の軽量・型安全な HTTP ルーター。アップロード用・ダウンロード用の期限付き URL を返す API エンドポイントの構築と組み合わせて使えます。
+- [Shiki 言語ガイド](https://ks250206.github.io/shiki-lang/)：Shiki Edition 2026 の文法、型システム、エフェクト（`Async` / `Clock` / `Network`）、実行ポリシーの基礎を学べます。

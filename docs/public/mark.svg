@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <!-- Pitched storehouse roof (蔵) -->
+  <path d="M3 13.5L18 4L33 13.5H3Z" fill="#2f5570" />
+  <rect x="6" y="13.5" width="24" height="2.5" fill="#5383a3" />
+  <!-- Storehouse walls -->
+  <rect x="5.5" y="16" width="25" height="15" rx="1.5" fill="#9ac2dc" />
+  <!-- Vault door frame -->
+  <rect x="12.5" y="18.5" width="11" height="12.5" rx="1" fill="#2f5570" />
+  <!-- Vault lock / horizontal bars -->
+  <rect x="15" y="21.5" width="6" height="2" rx="0.8" fill="#9ac2dc" />
+  <circle cx="18" cy="26.5" r="1.7" fill="#5383a3" />
+  <!-- Base plinth -->
+  <rect x="3.5" y="30" width="29" height="2.5" rx="1" fill="#2f5570" />
+</svg>
