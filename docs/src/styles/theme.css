@@ -1,0 +1,73 @@
+:root {
+  --sl-font: "Inter", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", sans-serif;
+  --sl-nav-height: 4.35rem;
+  --sl-color-accent: #77accf;
+  --sl-color-accent-low: #172938;
+  --sl-color-accent-high: #c2dff2;
+  --sl-color-bg: #14191e;
+  --sl-color-bg-nav: #14191e;
+  --sl-color-bg-sidebar: #181f26;
+  --line: #2d3b48;
+  --ink: #f1f6fa;
+  --muted: #b0c2d1;
+  --paper: #1c242c;
+  --slate: #77accf;
+  --slate-strong: #2f5570;
+  --slate-hover: #244359;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent: #2f5570;
+  --sl-color-accent-low: #e5eff6;
+  --sl-color-accent-high: #1f3b4f;
+  --sl-color-bg: #fbfdff;
+  --sl-color-bg-nav: #fbfdff;
+  --sl-color-bg-sidebar: #f4f8fb;
+  --sl-color-white: #1c2934;
+  --sl-color-text: #2e3e4c;
+  --sl-color-text-invert: #ffffff;
+  --sl-color-bg-accent: #2f5570;
+  --line: #d8e4ee;
+  --ink: #1c2934;
+  --muted: #526575;
+  --paper: #ffffff;
+  --slate: #2f5570;
+  --slate-strong: #2f5570;
+  --slate-hover: #224055;
+}
+
+header.header { border-color: var(--line); }
+.site-title { color: var(--ink); gap: .6rem; font: bold 1.6rem/1.2 system-ui; letter-spacing: -.045em; }
+.site-title img { height: 2.05rem; }
+.social-icons a { color: var(--ink); }
+site-search button[data-open-modal] { border-color: var(--line); }
+main :is(h1, h2, h3) { text-wrap: balance; word-break: auto-phrase; }
+.sl-markdown-content { line-height: 1.9; }
+.sl-markdown-content :is(h2, h3) { letter-spacing: -.025em; }
+.sl-markdown-content code:not(pre code) { border-radius: .26rem; }
+.sl-markdown-content table:not(:where(.not-content *)) { font-size: .95em; }
+.sl-markdown-content th { text-align: start; }
+.sl-markdown-content td:first-child code { white-space: nowrap; }
+
+:root[data-has-hero] { --sl-content-width: 69rem; }
+[data-has-hero] header .header { max-width: 69rem; margin-inline: auto; }
+[data-has-hero] .hero { padding: 2.5rem 0 2rem; grid-template-columns: 1fr 1fr; gap: 2rem; }
+
+.hero .hero-html { width: 100%; max-width: 34rem; margin: auto; }
+.hero .hero-html img { width: 100%; height: auto; border-radius: .85rem; border: 1px solid var(--line); }
+.hero .stack { gap: 1.7rem; }
+.hero .copy { gap: 1.25rem; }
+.hero h1 { color: var(--ink); font: 700 clamp(2.7rem, 5.3vw, 4.4rem)/1.2 system-ui; letter-spacing: -.06em; }
+.hero h1 span { font: 700 .65em/1.2 var(--sl-font); letter-spacing: -.03em; margin-left: .12em; color: var(--slate); }
+.hero .tagline { font-size: clamp(1rem, 1.5vw, 1.15rem); color: var(--muted); line-height: 1.9; }
+.hero .actions { gap: .8rem; }
+.hero .sl-link-button { border-radius: .55rem; padding: .76rem 1.34rem; font-size: .98rem; font-weight: 600; }
+.hero .primary { background: var(--slate-strong); color: #ffffff; border-color: var(--slate-strong); }
+.hero .primary:hover { background: var(--slate-hover); border-color: var(--slate-hover); }
+.hero .secondary { border-color: var(--line); color: var(--ink); background: var(--paper); }
+.hero .secondary:hover { border-color: var(--slate); color: var(--sl-color-accent-high); }
+
+@media (max-width: 50rem) {
+  [data-has-hero] .hero { grid-template-columns: 1fr; gap: 1.25rem; }
+  .hero .hero-html { max-width: 24rem; }
+}
