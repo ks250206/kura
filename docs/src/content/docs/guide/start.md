@@ -3,11 +3,11 @@ title: 導入と接続設定
 description: Kura の導入手順、shiki.toml の依存設定、バケット接続、最小の保存・取得例、および MinIO を使ったローカル検証環境を解説します。
 ---
 
-Kura（蔵）は、Shiki Edition 2026（Shiki CLI 0.14.1）向けの S3 互換オブジェクトストレージクライアントです。このページでは、プロジェクトへの導入からバケットの作成、最初の保存・取得、MinIO によるローカル検証までを案内します。
+Kura（蔵）は、Shiki Edition 2026（Shiki CLI 0.15.2）向けの S3 互換オブジェクトストレージクライアントです。このページでは、プロジェクトへの導入からバケットの作成、最初の保存・取得、MinIO によるローカル検証までを案内します。
 
 ## 導入
 
-[Shiki CLI 0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) を使用します。アプリのディレクトリと同じ親ディレクトリに `kura` リポジトリを配置し、アプリ側で `shiki add` を実行します。
+[Shiki CLI 0.15.2](https://github.com/ks250206/shiki-lang/releases/tag/v0.15.2) を使用します。アプリのディレクトリと同じ親ディレクトリに `kura` リポジトリを配置し、アプリ側で `shiki add` を実行します。
 
 ```sh
 git clone https://github.com/ks250206/kura.git ../kura

@@ -10,7 +10,7 @@
 
 ## 導入
 
-[Shiki CLI 0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) を使います。アプリと同じ親ディレクトリにこのリポジトリを置き、アプリ側で実行します。
+[Shiki CLI 0.15.2](https://github.com/ks250206/shiki-lang/releases/tag/v0.15.2) を使います。アプリと同じ親ディレクトリにこのリポジトリを置き、アプリ側で実行します。
 
 ```sh
 git clone https://github.com/ks250206/kura.git ../kura
@@ -84,7 +84,7 @@ let link = bucket.presign(await time.now()?, "GET", "reports/2026.pdf", 600, opt
 ```
 
 - 接続先の IP アドレスは DNS で調べ、`network` で許可したものだけを使います。`bucket.at("203.0.113.7:443")` で直接指定すれば、`dns` は不要です。
-- **Shiki 0.14.1 のポリシーは、ホスト名だけでは外部への接続を許可できません。** Amazon S3 のように IP アドレスが変わるサービスでは、固定の IP アドレスを持つ中継サーバーや VPC エンドポイントが必要です。
+- **現在の Kura は `network` と `tls` を使う接続方式のため、ホスト名だけでは外部への接続を許可できません。** Amazon S3 のように IP アドレスが変わるサービスでは、固定の IP アドレスを持つ中継サーバーや VPC エンドポイントが必要です。
 - 1回のダウンロードは、ポリシーの `stream_limit`（既定 64 MiB、最大 1 GiB）までです。
 - バケット名をホスト名に入れる形式は `bucket.virtual_host()?` で選びます。HTTPS 専用で、`tls` の `name` も `photos.s3.example.com` のようになります。
 - 平文の HTTP では、内容も署名付き URL も通信経路から読めます。手元や閉じたネットワークの中だけで使ってください。平文の場合、`Host` には接続先の IP アドレスが入ります。
